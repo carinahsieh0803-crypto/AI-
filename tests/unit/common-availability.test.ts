@@ -1,18 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { findAvailableRanges, type TimeRange } from "../../lib/schedules";
-
-function findCommonAvailability(
-  memberBusyRanges: TimeRange[][],
-  window: TimeRange,
-  durationHours: number,
-) {
-  const occupied: TimeRange[] = memberBusyRanges.flat();
-  return findAvailableRanges(occupied, window, durationHours);
-}
+import { findCommonAvailableRanges } from "../../lib/schedules";
 
 describe("common availability matrix", () => {
   it("AC-4.2-1 marks only ranges free from every member", () => {
-    expect(findCommonAvailability(
+    expect(findCommonAvailableRanges(
       [
         [{ start: 9, end: 11 }, { start: 16, end: 18 }],
         [{ start: 13, end: 15 }, { start: 17, end: 18 }],
@@ -25,7 +16,7 @@ describe("common availability matrix", () => {
   });
 
   it("AC-4.2-2 returns no ranges when no continuous free interval remains", () => {
-    expect(findCommonAvailability(
+    expect(findCommonAvailableRanges(
       [[{ start: 9, end: 18 }], [{ start: 9, end: 18 }]],
       { start: 9, end: 18 },
       2,
@@ -33,7 +24,7 @@ describe("common availability matrix", () => {
   });
 
   it("AC-4.2-3 shows one member's available ranges", () => {
-    expect(findCommonAvailability(
+    expect(findCommonAvailableRanges(
       [[{ start: 12, end: 14 }]],
       { start: 9, end: 18 },
       2,

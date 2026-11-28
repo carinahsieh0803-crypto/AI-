@@ -2,7 +2,16 @@
 
 import { type FormEvent, type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { hasTimeConflict, isValidTimeRange } from "@/lib/schedules";
+import { MAX_GROUP_NAME_LENGTH, validateGroupName } from "@/lib/groups";
 import { LogoutButton } from "@/components/common/logout-button";
+import { CommonAvailabilityMatrix } from "@/components/features/groups/common-availability-matrix";
+import {
+  getCalendarDates,
+  getDateKey,
+  parseDateKey,
+  shiftCalendarDate,
+  type CalendarView,
+} from "@/lib/calendar";
 
 type Category = {
   id: string;
@@ -15,15 +24,48 @@ type ScheduleItem = {
   id: string;
   title: string;
   category: string;
-  day: number;
+  date: string;
   start: number;
   end: number;
   group?: boolean;
+  groupId?: string;
+  ownerId?: string;
   masked?: boolean;
+};
+
+type GroupMember = {
+  id: string;
+  name: string;
+};
+
+type GroupInfo = {
+  id: string;
+  name: string;
+  members: GroupMember[];
 };
 
 type Proposal = Omit<ScheduleItem, "id">;
 type ModalName = "event" | "category" | "group" | null;
+
+const initialGroups: GroupInfo[] = [
+  {
+    id: "weekend",
+    name: "週末探險隊",
+    members: [
+      { id: "self", name: "林予晴" },
+      { id: "member-1", name: "陳柏宇" },
+      { id: "member-2", name: "張雅婷" },
+    ],
+  },
+  {
+    id: "design",
+    name: "產品設計小組",
+    members: [
+      { id: "self", name: "林予晴" },
+      { id: "member-3", name: "周子涵" },
+    ],
+  },
+];
 
 const initialCategories: Category[] = [
   { id: "study", name: "學習", color: "#5577ec", softColor: "#edf0ff" },
@@ -31,20 +73,22 @@ const initialCategories: Category[] = [
   { id: "fun", name: "娛樂", color: "#48a77a", softColor: "#e5f5ec" },
 ];
 
-const initialItems: ScheduleItem[] = [
-  { id: "s1", title: "晨間閱讀", category: "學習", day: 0, start: 9, end: 10 },
-  { id: "s2", title: "產品週會", category: "工作", day: 0, start: 11, end: 12.5 },
-  { id: "s3", title: "整理本週待辦", category: "工作", day: 1, start: 10, end: 11 },
-  { id: "s4", title: "線上課程：設計思考", category: "學習", day: 1, start: 13, end: 14.5 },
-  { id: "s5", title: "專案進度討論", category: "工作", day: 2, start: 9, end: 10 },
-  { id: "s6", title: "午餐與散步", category: "娛樂", day: 2, start: 12, end: 13 },
-  { id: "s7", title: "閱讀時間", category: "學習", day: 3, start: 14, end: 15 },
-  { id: "s8", title: "瑜伽課", category: "運動", day: 4, start: 17, end: 18 },
-  { id: "g1", title: "設計小組例會", category: "小組行程", day: 1, start: 16, end: 17, group: true },
-  { id: "g2", title: "週末咖啡聚會", category: "小組行程", day: 4, start: 15, end: 16, group: true },
-  { id: "b1", title: "忙碌中", category: "忙碌中", day: 0, start: 14, end: 16, masked: true },
-  { id: "b2", title: "忙碌中", category: "忙碌中", day: 2, start: 15, end: 16.5, masked: true },
-  { id: "b3", title: "忙碌中", category: "忙碌中", day: 3, start: 10, end: 12, masked: true },
+type SeedScheduleItem = Omit<ScheduleItem, "date"> & { weekday: number };
+
+const initialItems: SeedScheduleItem[] = [
+  { id: "s1", title: "晨間閱讀", category: "學習", weekday: 0, start: 9, end: 10 },
+  { id: "s2", title: "產品週會", category: "工作", weekday: 0, start: 11, end: 12.5 },
+  { id: "s3", title: "整理本週待辦", category: "工作", weekday: 1, start: 10, end: 11 },
+  { id: "s4", title: "線上課程：設計思考", category: "學習", weekday: 1, start: 13, end: 14.5 },
+  { id: "s5", title: "專案進度討論", category: "工作", weekday: 2, start: 9, end: 10 },
+  { id: "s6", title: "午餐與散步", category: "娛樂", weekday: 2, start: 12, end: 13 },
+  { id: "s7", title: "閱讀時間", category: "學習", weekday: 3, start: 14, end: 15 },
+  { id: "s8", title: "瑜伽課", category: "運動", weekday: 4, start: 17, end: 18 },
+  { id: "g1", title: "設計小組例會", category: "小組行程", weekday: 1, start: 16, end: 17, group: true, groupId: "design" },
+  { id: "g2", title: "週末咖啡聚會", category: "小組行程", weekday: 4, start: 15, end: 16, group: true, groupId: "weekend" },
+  { id: "b1", title: "忙碌中", category: "忙碌中", weekday: 0, start: 14, end: 16, masked: true, groupId: "weekend", ownerId: "member-1" },
+  { id: "b2", title: "忙碌中", category: "忙碌中", weekday: 2, start: 15, end: 16.5, masked: true, groupId: "design", ownerId: "member-3" },
+  { id: "b3", title: "忙碌中", category: "忙碌中", weekday: 3, start: 10, end: 12, masked: true, groupId: "weekend", ownerId: "member-2" },
 ];
 
 const weekdays = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"];
@@ -84,24 +128,24 @@ function Icon({
   );
 }
 
-function mondayOf(date: Date) {
-  const result = new Date(date);
-  const day = (result.getDay() + 6) % 7;
-  result.setDate(result.getDate() - day);
-  result.setHours(0, 0, 0, 0);
-  return result;
-}
-
 function dateLabel(date: Date) {
   return `${date.getMonth() + 1}月${date.getDate()}日`;
 }
 
-function dateKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+function weekdayLabel(date: Date) {
+  return weekdays[(date.getDay() + 6) % 7];
+}
+
+function createInitialItems(anchor: Date): ScheduleItem[] {
+  const weekDates = getCalendarDates(anchor, "week");
+  return initialItems.map(({ weekday, ...item }) => ({
+    ...item,
+    date: getDateKey(weekDates[weekday]),
+  }));
 }
 
 function getTodayKey() {
-  return dateKey(new Date());
+  return getDateKey(new Date());
 }
 
 function subscribeToClock(onChange: () => void) {
@@ -120,12 +164,13 @@ function itemColor(item: ScheduleItem, categories: Category[]) {
 
 export default function Home() {
   const [mode, setMode] = useState<"personal" | "group">("personal");
-  const [activeGroup, setActiveGroup] = useState("週末探險隊");
-  const [groups, setGroups] = useState(["週末探險隊", "產品設計小組"]);
-  const [weekOffset, setWeekOffset] = useState(0);
+  const [groups, setGroups] = useState(initialGroups);
+  const [activeGroupId, setActiveGroupId] = useState("weekend");
+  const [calendarView, setCalendarView] = useState<CalendarView>("week");
+  const [calendarAnchorKey, setCalendarAnchorKey] = useState<string | null>(null);
   const [categories, setCategories] = useState(initialCategories);
   const [visibleCategories, setVisibleCategories] = useState<string[]>(initialCategories.map((item) => item.name).concat("運動"));
-  const [items, setItems] = useState(initialItems);
+  const [userItems, setUserItems] = useState<ScheduleItem[]>([]);
   const [modal, setModal] = useState<ModalName>(null);
   const [assistantOpen, setAssistantOpen] = useState(true);
   const [draft, setDraft] = useState("");
@@ -134,29 +179,49 @@ export default function Home() {
   const [toast, setToast] = useState("");
   const [eventTitle, setEventTitle] = useState("");
   const [eventCategory, setEventCategory] = useState("學習");
-  const [eventDay, setEventDay] = useState("0");
+  const [eventDay, setEventDay] = useState("");
   const [eventStart, setEventStart] = useState("09:00");
   const [eventEnd, setEventEnd] = useState("10:00");
   const [categoryName, setCategoryName] = useState("");
   const [categoryColor, setCategoryColor] = useState(palette[3]);
   const [groupName, setGroupName] = useState("");
+  const [commonAvailabilityOpen, setCommonAvailabilityOpen] = useState(false);
 
   const todayKey = useSyncExternalStore(subscribeToClock, getTodayKey, () => "2026-11-16");
 
-  const weekStart = useMemo(() => {
-    const [year, month, day] = todayKey.split("-").map(Number);
-    const date = mondayOf(new Date(year, month - 1, day));
-    date.setDate(date.getDate() + weekOffset * 7);
-    return date;
-  }, [todayKey, weekOffset]);
-  const dates = useMemo(() => weekdays.map((_, index) => {
-    const date = new Date(weekStart);
-    date.setDate(date.getDate() + index);
-    return date;
-  }), [weekStart]);
-  const visibleItems = items.filter((item) => {
-    if (mode === "group") return item.group || item.masked;
-    return !item.group && !item.masked && visibleCategories.includes(item.category);
+  const calendarItems = useMemo(
+    () => [...createInitialItems(parseDateKey(todayKey)), ...userItems],
+    [todayKey, userItems],
+  );
+  const anchorDate = useMemo(
+    () => parseDateKey(calendarAnchorKey ?? todayKey),
+    [calendarAnchorKey, todayKey],
+  );
+  const dates = useMemo(
+    () => getCalendarDates(anchorDate, calendarView),
+    [anchorDate, calendarView],
+  );
+  const weekDates = useMemo(
+    () => getCalendarDates(anchorDate, "week"),
+    [anchorDate],
+  );
+  const activeGroup = groups.find((group) => group.id === activeGroupId);
+  const activeGroupName = activeGroup?.name ?? "小組模式";
+  const groupBusyRangesByDay = useMemo(() => weekDates.map((date) =>
+    (activeGroup?.members ?? []).map((member) => calendarItems
+      .filter((item) => item.groupId === activeGroup?.id
+        && item.date === getDateKey(date)
+        && (item.group || (item.masked && item.ownerId === member.id)))
+      .map(({ start, end }) => ({ start, end })),
+    ),
+  ), [activeGroup, calendarItems, weekDates]);
+  const visibleItems = calendarItems.filter((item) => {
+    if (mode === "group") {
+      return item.groupId === activeGroup?.id && (item.group || item.masked);
+    }
+    if (item.masked) return false;
+    if (item.group) return groups.some((group) => group.id === item.groupId);
+    return visibleCategories.includes(item.category);
   });
 
   function showToast(message: string) {
@@ -168,6 +233,11 @@ export default function Home() {
     setVisibleCategories((current) => current.includes(name)
       ? current.filter((category) => category !== name)
       : [...current, name]);
+  }
+
+  function openEventModal() {
+    setEventDay(getDateKey(anchorDate));
+    setModal("event");
   }
 
   function saveEvent(event: FormEvent<HTMLFormElement>) {
@@ -185,28 +255,33 @@ export default function Home() {
       showToast("結束時間必須晚於開始時間");
       return;
     }
-    const selectedDay = Number(eventDay);
-    const conflictingItems = items
-      .filter((item) => item.day === selectedDay
-        && (mode === "group" ? item.group : !item.group && !item.masked))
+    const selectedDate = eventDay || getDateKey(anchorDate);
+    const conflictingItems = calendarItems
+      .filter((item) => item.date === selectedDate
+        && (mode === "group"
+          ? item.group && item.groupId === activeGroup?.id
+          : !item.group && !item.masked))
       .map(({ start: itemStart, end: itemEnd }) => ({ start: itemStart, end: itemEnd }));
     const conflict = hasTimeConflict({ start, end }, conflictingItems);
     if (conflict) {
       showToast("這個時段已有行程，請調整時間");
       return;
     }
-    setItems((current) => [...current, {
+    setUserItems((current) => [...current, {
       id: `event-${Date.now()}`,
       title,
       category: mode === "group" ? "小組行程" : eventCategory,
-      day: selectedDay,
+      date: selectedDate,
       start,
       end,
       group: mode === "group",
+      groupId: mode === "group" ? activeGroup?.id : undefined,
     }]);
     setEventTitle("");
     setModal(null);
-    showToast(mode === "group" ? "小組行程已新增並同步" : "行程已新增");
+    showToast(mode === "group"
+      ? "展示模式：小組行程尚未同步到成員行事曆"
+      : "行程已新增");
   }
 
   function saveCategory(event: FormEvent<HTMLFormElement>) {
@@ -231,17 +306,22 @@ export default function Home() {
 
   function createGroup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const name = groupName.trim();
-    if (!name) {
-      showToast("請輸入小組名稱");
+    const validation = validateGroupName(groupName);
+    if (!validation.valid) {
+      showToast(validation.message);
       return;
     }
-    setGroups((current) => [...current, name]);
-    setActiveGroup(name);
+    const group: GroupInfo = {
+      id: crypto.randomUUID(),
+      name: validation.name,
+      members: [{ id: "self", name: "林予晴" }],
+    };
+    setGroups((current) => [...current, group]);
+    setActiveGroupId(group.id);
     setGroupName("");
     setModal(null);
     setMode("group");
-    showToast("小組已建立，邀請連結已準備好");
+    showToast("展示模式：小組尚未儲存至伺服器");
   }
 
   function sendMessage(event: FormEvent<HTMLFormElement>) {
@@ -256,10 +336,10 @@ export default function Home() {
       return;
     }
     const proposals: Proposal[] = mode === "group"
-      ? [{ title: "小組專題討論", category: "小組行程", day: 3, start: 19, end: 21, group: true }]
+      ? [{ title: "小組專題討論", category: "小組行程", date: getDateKey(weekDates[3]), start: 19, end: 21, group: true, groupId: activeGroup?.id }]
       : [
-        { title: "複習微積分", category: "學習", day: 2, start: 15, end: 17 },
-        { title: "放鬆打電動", category: "娛樂", day: 2, start: 20, end: 21 },
+        { title: "複習微積分", category: "學習", date: getDateKey(weekDates[2]), start: 15, end: 17 },
+        { title: "放鬆打電動", category: "娛樂", date: getDateKey(weekDates[2]), start: 20, end: 21 },
       ];
     setProposal(proposals);
     setMessages((current) => [...current, "我整理了一份排程提案，確認前不會新增到行事曆。"]);
@@ -269,8 +349,10 @@ export default function Home() {
     if (!proposal) return;
     const hasConflict = proposal.some((suggestion) => hasTimeConflict(
       { start: suggestion.start, end: suggestion.end },
-      items.filter((item) => item.day === suggestion.day
-        && (suggestion.group ? item.group : !item.group && !item.masked))
+      calendarItems.filter((item) => item.date === suggestion.date
+        && (suggestion.group
+          ? item.group && item.groupId === suggestion.groupId
+          : !item.group && !item.masked))
         .map(({ start, end }) => ({ start, end })),
     ));
     if (hasConflict) {
@@ -278,21 +360,13 @@ export default function Home() {
       setProposal(null);
       return;
     }
-    setItems((current) => [...current, ...proposal.map((item) => ({ ...item, id: `proposal-${Date.now()}-${item.day}-${item.start}` }))]);
+    setUserItems((current) => [...current, ...proposal.map((item) => ({ ...item, id: `proposal-${Date.now()}-${item.date}-${item.start}` }))]);
     setProposal(null);
     showToast("排程提案已確認並加入行事曆");
   }
 
   function copyInvite() {
-    const inviteCode = `plan.tw/invite/${activeGroup.replace(/\s/g, "").slice(0, 6).toLowerCase() || "weekend"}`;
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(inviteCode).then(
-        () => showToast("邀請連結已複製"),
-        () => showToast(`邀請連結：${inviteCode}`),
-      );
-    } else {
-      showToast(`邀請連結：${inviteCode}`);
-    }
+    showToast("邀請連結功能待小組 API 串接，尚未建立可用連結");
   }
 
   return (
@@ -324,7 +398,7 @@ export default function Home() {
                   <input type="checkbox" checked={visibleCategories.includes(category.name)} onChange={() => toggleCategory(category.name)} />
                   <span className="category-dot" style={{ backgroundColor: category.color }} />
                   <span>{category.name}</span>
-                  <span className="category-total">{items.filter((item) => item.category === category.name).length}</span>
+                  <span className="category-total">{calendarItems.filter((item) => item.category === category.name).length}</span>
                 </label>
               ))}
             </div>
@@ -334,10 +408,11 @@ export default function Home() {
           <section className="side-section">
             <div className="section-heading"><span>我的小組</span><button className="icon-button subtle" onClick={() => setModal("group")} aria-label="建立小組"><Icon name="plus" size={16} /></button></div>
             <div className="group-list">
+              {groups.length === 0 && <p className="group-empty-hint">尚未加入任何小組</p>}
               {groups.map((group, index) => (
-                <button key={group} className={`group-option ${activeGroup === group ? "active" : ""}`} onClick={() => setActiveGroup(group)}>
-                  <span className={`group-avatar avatar-${index % 3}`}>{group.slice(0, 1)}</span><span>{group}</span>
-                  {activeGroup === group && <span className="group-current-dot" />}
+                <button key={group.id} className={`group-option ${activeGroupId === group.id ? "active" : ""}`} onClick={() => setActiveGroupId(group.id)}>
+                  <span className={`group-avatar avatar-${index % 3}`}>{group.name.slice(0, 1)}</span><span>{group.name}</span>
+                  {activeGroupId === group.id && <span className="group-current-dot" />}
                 </button>
               ))}
               <button className="add-category" onClick={() => setModal("group")}><Icon name="plus" size={15} />建立小組</button>
@@ -359,7 +434,7 @@ export default function Home() {
 
       <section className="workspace">
         <header className="topbar">
-          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "group" ? activeGroup : "個人行事曆"}</strong></div>
+          <div className="breadcrumb"><span>工作空間</span><Icon name="chevron" size={14} /><strong>{mode === "group" ? activeGroupName : "個人行事曆"}</strong></div>
           <div className="topbar-actions">
             <span className="demo-badge"><span />展示模式</span>
             <button className="icon-button top-icon" aria-label="搜尋"><Icon name="search" /></button>
@@ -374,51 +449,113 @@ export default function Home() {
           <div className="page-heading">
             <div>
               <div className="eyebrow">{mode === "group" ? "一起安排，剛剛好的相聚" : "把時間留給重要的事"}</div>
-              <h1>{mode === "group" ? activeGroup : "我的行事曆"}<span className="heading-period">.</span></h1>
-              <p>{mode === "group" ? "共享行程即時同步，個人私密時段已妥善隱藏。" : "早安，予晴。準備好迎接充實的一週了嗎？"}</p>
+              <h1>{mode === "group" ? activeGroupName : "我的行事曆"}<span className="heading-period">.</span></h1>
+              <p>{mode === "group" ? "目前顯示展示資料；連接小組服務後才會同步成員行程。" : "早安，予晴。準備好迎接充實的一週了嗎？"}</p>
             </div>
             <div className="heading-buttons">
-              {mode === "group" && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />邀請成員</button>}
-              <button className="button primary" onClick={() => setModal("event")}><Icon name="plus" size={17} />新增行程</button>
+              {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />邀請成員</button>}
+              {(mode === "personal" || activeGroup) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
             </div>
           </div>
 
           <div className="calendar-toolbar">
             <div className="view-switch" aria-label="行事曆檢視">
-              <button className="view-current">週</button><button onClick={() => showToast("月檢視即將推出")}>月</button>
+              <button
+                aria-pressed={calendarView === "week"}
+                className={calendarView === "week" ? "view-current" : ""}
+                onClick={() => setCalendarView("week")}
+                type="button"
+              >
+                週
+              </button>
+              <button
+                aria-pressed={calendarView === "month"}
+                className={calendarView === "month" ? "view-current" : ""}
+                onClick={() => setCalendarView("month")}
+                type="button"
+              >
+                月
+              </button>
             </div>
-            <button className="today-button" onClick={() => setWeekOffset(0)}>今天</button>
-            <div className="week-controls">
-              <button className="icon-button" aria-label="上一週" onClick={() => setWeekOffset((offset) => offset - 1)}><svg className="flip-icon"><Icon name="chevron" size={17} /></svg></button>
-              <button className="week-range" onClick={() => setWeekOffset(0)}>{dateLabel(dates[0])} — {dateLabel(dates[6])}</button>
-              <button className="icon-button" aria-label="下一週" onClick={() => setWeekOffset((offset) => offset + 1)}><Icon name="chevron" size={17} /></button>
+            <button
+              className="today-button"
+              onClick={() => setCalendarAnchorKey(null)}
+              type="button"
+            >
+              今天
+            </button>
+            <div className="calendar-navigation">
+              <button
+                aria-label={calendarView === "week" ? "上一週" : "上個月"}
+                className="icon-button"
+                onClick={() => setCalendarAnchorKey(getDateKey(shiftCalendarDate(anchorDate, calendarView, -1)))}
+                type="button"
+              >
+                <svg className="flip-icon"><Icon name="chevron" size={17} /></svg>
+              </button>
+              <span aria-live="polite" className="week-range">
+                {calendarView === "week"
+                  ? `${dateLabel(dates[0])} — ${dateLabel(dates[6])}`
+                  : `${anchorDate.getFullYear()}年${anchorDate.getMonth() + 1}月`}
+              </span>
+              <button
+                aria-label={calendarView === "week" ? "下一週" : "下個月"}
+                className="icon-button"
+                onClick={() => setCalendarAnchorKey(getDateKey(shiftCalendarDate(anchorDate, calendarView, 1)))}
+                type="button"
+              >
+                <Icon name="chevron" size={17} />
+              </button>
             </div>
             <div className="toolbar-spacer" />
-            {mode === "group" && <button className="button quiet-button" onClick={() => showToast("目前沒有共同空檔")}><Icon name="filter" size={16} />檢視共同空檔</button>}
+            {mode === "group" && activeGroup && <button className="button quiet-button" onClick={() => setCommonAvailabilityOpen(true)}><Icon name="filter" size={16} />檢視共同空檔</button>}
             <button className="icon-button toolbar-filter" aria-label="顯示篩選器" onClick={() => showToast("可使用左側類別篩選行程")}><Icon name="filter" size={17} /></button>
           </div>
 
-          {mode === "group" && (
+          {mode === "group" && activeGroup && (
             <div className="privacy-banner"><span className="privacy-lock">✓</span><span><strong>隱私保護已開啟</strong>　成員的私人行程只會顯示為「忙碌中」</span><button onClick={() => showToast("小組成員的私人行程不會分享標題與類別")}>了解更多</button></div>
           )}
 
+          {mode === "group" && !activeGroup ? (
+            <section className="group-empty-state">
+              <span className="group-empty-icon"><Icon name="users" size={24} /></span>
+              <h2>還沒有加入小組</h2>
+              <p>建立小組後，就能和朋友共享行程並尋找共同空檔。</p>
+              <button className="button primary" onClick={() => setModal("group")}><Icon name="plus" size={16} />建立小組</button>
+            </section>
+          ) : (
+          <>
+          {mode === "group" && activeGroup && (
+            <section aria-label="小組成員" className="group-members">
+              <strong>小組成員 <span>{activeGroup.members.length}</span></strong>
+              <div className="member-list">
+                {activeGroup.members.map((member, index) => (
+                  <span className="member-chip" key={`${activeGroup.id}-${member.id}`}>
+                    <span className={`member-avatar avatar-${index % 3}`}>{member.name.slice(0, 1)}</span>
+                    {member.name}
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
           <div className="calendar-card">
             <div className="calendar-scroll">
-              <div className="calendar-grid">
+              {calendarView === "week" ? (
+              <div aria-label="週行事曆" className="calendar-grid" role="grid">
                 <div className="calendar-corner"><span>GMT+8</span></div>
-                {dates.map((date, index) => (
-                  <div className={`day-heading ${dateKey(date) === todayKey ? "is-today" : ""}`} key={weekdays[index]}>
-                    <span>{weekdays[index]}</span><strong>{String(date.getDate()).padStart(2, "0")}</strong>
-                    {dateKey(date) === todayKey && <i />}
+                {dates.map((date) => (
+                  <div className={`day-heading ${getDateKey(date) === todayKey ? "is-today" : ""}`} key={getDateKey(date)}>
+                    <span>{weekdayLabel(date)}</span><strong>{String(date.getDate()).padStart(2, "0")}</strong>
+                    {getDateKey(date) === todayKey && <i />}
                   </div>
                 ))}
                 <div className="time-column">
                   {hours.map((hour) => <div className="hour-label" key={hour}>{String(hour).padStart(2, "0")}:00</div>)}
                 </div>
-                {dates.map((date, dayIndex) => (
-                  <div className="day-column" key={date.toISOString()}>
+                {dates.map((date) => (
+                  <div className="day-column" key={getDateKey(date)}>
                     {hours.map((hour) => <div className="hour-cell" key={hour} />)}
-                    {visibleItems.filter((item) => item.day === dayIndex).map((item) => {
+                    {visibleItems.filter((item) => item.date === getDateKey(date)).map((item) => {
                       const color = itemColor(item, categories);
                       return (
                         <button
@@ -441,6 +578,41 @@ export default function Home() {
                   </div>
                 ))}
               </div>
+              ) : (
+                <div className="month-grid" role="grid" aria-label="月行事曆">
+                  {weekdays.map((day) => (
+                    <div className="month-weekday" key={day} role="columnheader">{day}</div>
+                  ))}
+                  {dates.map((date) => {
+                    const dateItems = visibleItems.filter((item) => item.date === getDateKey(date));
+                    const isOutsideMonth = date.getMonth() !== anchorDate.getMonth();
+                    return (
+                      <div
+                        aria-label={`${weekdayLabel(date)} ${dateLabel(date)}`}
+                        className={`month-day ${isOutsideMonth ? "outside-month" : ""} ${getDateKey(date) === todayKey ? "is-today" : ""}`}
+                        key={getDateKey(date)}
+                        role="gridcell"
+                      >
+                        <span className="month-day-number">{date.getDate()}</span>
+                        <div className="month-day-events">
+                          {dateItems.slice(0, 3).map((item) => (
+                            <span
+                              className={`month-event ${item.masked ? "masked" : ""} ${item.group ? "group" : ""}`}
+                              key={item.id}
+                              title={`${item.title}・${dateLabel(date)} ${String(Math.floor(item.start)).padStart(2, "0")}:${item.start % 1 ? "30" : "00"}`}
+                            >
+                              {item.title}
+                            </span>
+                          ))}
+                          {dateItems.length > 3 && (
+                            <span className="month-more">另有 {dateItems.length - 3} 個行程</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div className="calendar-footnote"><span><i className="footnote-dot" />共 {visibleItems.length} 個行程</span><span>所有時間皆為台北時間</span></div>
           </div>
@@ -448,11 +620,13 @@ export default function Home() {
           <div className="below-calendar">
             <div className="upcoming-title"><span className="upcoming-icon"><Icon name="clock" size={16} /></span><strong>接下來</strong><span>本週值得期待的時刻</span></div>
             <div className="upcoming-items">
-              {visibleItems.filter((item) => item.day >= 0).slice(0, 3).map((item) => (
-                <div className="upcoming-item" key={`next-${item.id}`}><span className="upcoming-dot" style={{ backgroundColor: itemColor(item, categories).color }} /><span className="upcoming-name">{item.title}</span><span className="upcoming-date">{weekdays[item.day]}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
+              {visibleItems.slice(0, 3).map((item) => (
+                <div className="upcoming-item" key={`next-${item.id}`}><span className="upcoming-dot" style={{ backgroundColor: itemColor(item, categories).color }} /><span className="upcoming-name">{item.title}</span><span className="upcoming-date">{dateLabel(parseDateKey(item.date))}・{String(Math.floor(item.start)).padStart(2, "0")}:{item.start % 1 ? "30" : "00"}</span></div>
               ))}
             </div>
           </div>
+          </>
+          )}
         </div>
       </section>
 
@@ -476,7 +650,7 @@ export default function Home() {
                 {proposal.map((item, index) => (
                   <div className="proposal-row" key={`${item.title}-${index}`}>
                     <span className="proposal-color" style={{ backgroundColor: itemColor({ ...item, id: "proposal" }, categories).color }} />
-                    <div><strong>{item.title}</strong><small>{weekdays[item.day]}・{String(item.start).padStart(2, "0")}:00 – {String(item.end).padStart(2, "0")}:00</small></div>
+                    <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}・{String(item.start).padStart(2, "0")}:00 – {String(item.end).padStart(2, "0")}:00</small></div>
                     <span className="proposal-category">{item.category}</span>
                   </div>
                 ))}
@@ -516,7 +690,7 @@ export default function Home() {
               <form className="modal-form" onSubmit={saveEvent}>
                 <label>行程標題<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder="例如：準備設計提案" /></label>
                 {mode === "personal" && <label>類別<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}<option value="運動">運動</option></select></label>}
-                <label>日期<select value={eventDay} onChange={(event) => setEventDay(event.target.value)}>{dates.map((date, index) => <option value={index} key={date.toISOString()}>{weekdays[index]}・{dateLabel(date)}</option>)}</select></label>
+                <label>日期<select value={eventDay} onChange={(event) => setEventDay(event.target.value)}>{dates.map((date) => <option value={getDateKey(date)} key={getDateKey(date)}>{weekdayLabel(date)}・{dateLabel(date)}</option>)}</select></label>
                 <div className="form-time-row"><label>開始時間<input type="time" value={eventStart} onChange={(event) => setEventStart(event.target.value)} /></label><label>結束時間<input type="time" value={eventEnd} onChange={(event) => setEventEnd(event.target.value)} /></label></div>
                 <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存行程</button></div>
               </form>
@@ -532,12 +706,20 @@ export default function Home() {
             {modal === "group" && (
               <form className="modal-form" onSubmit={createGroup}>
                 <p className="modal-description">建立小組後就能和朋友共享行程，一起找到適合大家的時間。</p>
-                <label>小組名稱<input autoFocus value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="例如：週末登山夥伴" maxLength={32} /></label>
+                <label>小組名稱<input autoFocus aria-describedby="group-name-hint" value={groupName} onChange={(event) => setGroupName(event.target.value)} placeholder="例如：週末登山夥伴" maxLength={MAX_GROUP_NAME_LENGTH} /><small id="group-name-hint">最多 {MAX_GROUP_NAME_LENGTH} 個字；展示模式建立的資料不會保存。</small></label>
                 <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">建立小組</button></div>
               </form>
             )}
           </section>
         </div>
+      )}
+
+      {commonAvailabilityOpen && activeGroup && (
+        <CommonAvailabilityMatrix
+          busyRangesByDay={groupBusyRangesByDay}
+          days={weekDates.map((date) => `${weekdayLabel(date)} ${dateLabel(date)}`)}
+          onClose={() => setCommonAvailabilityOpen(false)}
+        />
       )}
 
       {toast && <div role="status" className="toast"><span className="toast-check"><Icon name="check" size={14} /></span>{toast}</div>}

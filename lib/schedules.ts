@@ -71,6 +71,16 @@ export function findAvailableRanges(
   return availableRanges.filter((range) => range.end - range.start >= durationHours);
 }
 
+export function findCommonAvailableRanges(
+  memberBusyRanges: TimeRange[][],
+  window: TimeRange,
+  durationHours: number,
+) {
+  if (memberBusyRanges.length === 0) return [];
+
+  return findAvailableRanges(memberBusyRanges.flat(), window, durationHours);
+}
+
 export type PrivateSchedule = {
   id: string;
   title: string;

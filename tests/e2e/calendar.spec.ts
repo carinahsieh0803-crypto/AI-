@@ -8,10 +8,14 @@ test("AC-1.2-1 creates a categorized event in the calendar", async ({ page }) =>
   await page.getByRole("button", { name: "新增行程" }).click();
   await page.getByLabel("行程標題").fill("完成介面提案");
   await page.getByRole("combobox").first().selectOption("工作");
-  await page.getByLabel("日期").selectOption("5");
+  await page.getByLabel("日期").selectOption({ index: 5 });
   await page.getByLabel("開始時間").fill("10:00");
   await page.getByLabel("結束時間").fill("11:00");
   await page.getByRole("button", { name: "儲存行程" }).click();
+  await expect(page.getByRole("button", { name: /完成介面提案/ })).toHaveCount(1);
+  await page.getByRole("button", { name: "下一週" }).click();
+  await expect(page.getByRole("button", { name: /完成介面提案/ })).toHaveCount(0);
+  await page.getByRole("button", { name: "上一週" }).click();
   await expect(page.getByRole("button", { name: /完成介面提案/ })).toHaveCount(1);
 });
 
@@ -64,7 +68,7 @@ test("AC-1.3-3 rejects a duplicate custom category name", async ({ page }) => {
 test("AC-1.4-2 rejects saving an event in an occupied interval", async ({ page }) => {
   await page.getByRole("button", { name: "新增行程" }).click();
   await page.getByLabel("行程標題").fill("衝突行程");
-  await page.getByLabel("日期").selectOption("0");
+  await page.getByLabel("日期").selectOption({ index: 0 });
   await page.getByLabel("開始時間").fill("09:30");
   await page.getByLabel("結束時間").fill("09:45");
   await page.getByRole("button", { name: "儲存行程" }).click();
@@ -115,14 +119,14 @@ test("AC-3.2-1 switches to a selected group calendar", async ({ page }) => {
   await page.getByRole("button", { name: /小組模式/ }).click();
   await page.getByRole("button", { name: /產品設計小組/ }).click();
   await expect(page.getByRole("heading", { name: "產品設計小組." })).toBeVisible();
-  await expect(page.getByText("共享行程即時同步，個人私密時段已妥善隱藏。")).toBeVisible();
+  await expect(page.getByText("目前顯示展示資料；連接小組服務後才會同步成員行程。")).toBeVisible();
 });
 
 test("AC-3.3-1 adds a shared group event and updates the group calendar", async ({ page }) => {
   await page.getByRole("button", { name: /小組模式/ }).click();
   await page.getByRole("button", { name: "新增行程" }).click();
   await page.getByLabel("行程標題").fill("週四晚上 8 點線上進度討論");
-  await page.getByLabel("日期").selectOption("3");
+  await page.getByLabel("日期").selectOption({ index: 3 });
   await page.getByLabel("開始時間").fill("20:00");
   await page.getByLabel("結束時間").fill("21:00");
   await page.getByRole("button", { name: "儲存行程" }).click();
@@ -137,4 +141,35 @@ test("AC-4.3-1 confirms a group AI proposal before adding it", async ({ page }) 
   await expect(page.getByRole("button", { name: /小組專題討論/ })).toHaveCount(0);
   await page.getByRole("button", { name: "確認排程" }).click();
   await expect(page.getByRole("button", { name: /小組專題討論/ })).toHaveCount(1);
+});
+
+test("AC-1.2-1 navigates between actual weeks and months", async ({ page }) => {
+  const weekRange = page.locator(".week-range");
+  const initialWeek = await weekRange.innerText();
+
+  await page.getByRole("button", { name: "下一週" }).click();
+  await expect(weekRange).not.toHaveText(initialWeek);
+  await expect(page.getByRole("grid", { name: "週行事曆" })).toBeVisible();
+
+  await page.getByRole("button", { name: "上一週" }).click();
+  await expect(weekRange).toHaveText(initialWeek);
+
+  await page.getByRole("button", { name: "下一週" }).click();
+  await page.getByRole("button", { name: "今天" }).click();
+  await expect(weekRange).toHaveText(initialWeek);
+
+  await page.getByRole("button", { name: "月", exact: true }).click();
+  await expect(page.getByRole("grid", { name: "月行事曆" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "月", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "週", exact: true })).toHaveAttribute("aria-pressed", "false");
+  const initialMonth = await weekRange.innerText();
+
+  await page.getByRole("button", { name: "下個月" }).click();
+  await expect(weekRange).not.toHaveText(initialMonth);
+  await page.getByRole("button", { name: "上個月" }).click();
+  await expect(weekRange).toHaveText(initialMonth);
+
+  await page.getByRole("button", { name: "下個月" }).click();
+  await page.getByRole("button", { name: "今天" }).click();
+  await expect(weekRange).toHaveText(initialMonth);
 });
