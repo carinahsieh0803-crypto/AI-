@@ -7,6 +7,26 @@ export function isValidTimeRange({ start, end }: TimeRange) {
   return Number.isFinite(start) && Number.isFinite(end) && end > start;
 }
 
+export function isPastSchedule(
+  dateKey: string,
+  start: number,
+  now = new Date(),
+) {
+  const todayKey = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, "0"),
+    String(now.getDate()).padStart(2, "0"),
+  ].join("-");
+
+  if (dateKey < todayKey) return true;
+  if (dateKey > todayKey) return false;
+
+  const currentTime = now.getHours()
+    + now.getMinutes() / 60
+    + now.getSeconds() / 3600;
+  return start < currentTime;
+}
+
 export function hasTimeConflict(candidate: TimeRange, existing: TimeRange[]) {
   return existing.some((item) => candidate.start < item.end && candidate.end > item.start);
 }

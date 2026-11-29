@@ -141,7 +141,7 @@ h1 { margin: 0; color: #2d2e39; font-size: clamp(24px, 2.4vw, 29px); font-weight
 }
 .calendar-navigation .icon-button { width: 28px; height: 28px; }
 .week-range { min-width: 113px; display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: #525461; font-size: 11px; font-weight: 600; white-space: nowrap; }
-.flip-icon { transform: rotate(180deg); }
+.flip-icon { display: inline-flex; transform: rotate(180deg); }
 .toolbar-spacer { flex: 1; }
 .quiet-button { height: 31px; border-color: #e8e5f3; background: #fff; color: #7164b7; font-size: 10px; }
 .quiet-button:hover { background: #f8f6ff; }
@@ -256,6 +256,7 @@ h1 { margin: 0; color: #2d2e39; font-size: clamp(24px, 2.4vw, 29px); font-weight
 .modal-form { display: grid; gap: 15px; }
 .modal-form > label, .form-time-row label { display: grid; gap: 7px; color: #666875; font-size: 10px; font-weight: 600; }
 .modal-form input, .modal-form select { width: 100%; height: 38px; padding: 0 10px; border: 1px solid #e6e6ec; border-radius: 7px; background: #fff; color: #555763; font-size: 11px; }
+.modal-form input[type="date"], .modal-form input[type="time"] { min-width: 0; }
 .modal-form input::placeholder { color: #b4b5bd; }
 .modal-form label small { color: #9a9ca7; font-size: 9px; font-weight: 400; }
 .form-time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
@@ -336,7 +337,7 @@ h1 { margin: 0; color: #2d2e39; font-size: clamp(24px, 2.4vw, 29px); font-weight
 }
 @media (max-width: 1020px) {
   :root { --assistant-width: 290px; --sidebar-width: 205px; }
-  .assistant-panel { min-width: var(--assistant-width); }
+  .assistant-panel { position: fixed; z-index: 5; top: 0; right: 0; bottom: 0; width: min(88vw, 340px); min-width: 0; box-shadow: -10px 0 30px #27223912; }
   .page-content { padding: 27px 16px; }
   .topbar { padding: 0 16px; }
   .page-heading { align-items: flex-start; }
@@ -352,7 +353,6 @@ h1 { margin: 0; color: #2d2e39; font-size: clamp(24px, 2.4vw, 29px); font-weight
   .nav-item { justify-content: center; padding: 0; }
   .nav-item > span.nav-count { display: none; }
   .profile-button { justify-content: center; padding: 12px 0 0; }
-  .assistant-panel { width: 280px; min-width: 280px; }
   .breadcrumb > span, .breadcrumb > svg { display: none; }
   .below-calendar { display: block; }
   .upcoming-title { margin-bottom: 10px; }

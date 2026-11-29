@@ -1,7 +1,18 @@
 "use client";
 
-import { type FormEvent, type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
-import { hasTimeConflict, isValidTimeRange } from "@/lib/schedules";
+import { type FormEvent, type ReactNode, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  createScheduleProposals,
+  findAvailableScheduleSlots,
+  getCurrentDateReply,
+  isAvailabilityFollowUp,
+  isAvailabilityQuestion,
+  isGroupScheduleShortcut,
+  parseAvailabilityDuration,
+  parseSchedulingRequest,
+  type SchedulingTask,
+} from "@/lib/ai-scheduling";
+import { hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } from "@/lib/schedules";
 import { MAX_GROUP_NAME_LENGTH, validateGroupName } from "@/lib/groups";
 import { LogoutButton } from "@/components/common/logout-button";
 import { CommonAvailabilityMatrix } from "@/components/features/groups/common-availability-matrix";
@@ -46,6 +57,14 @@ type GroupInfo = {
 
 type Proposal = Omit<ScheduleItem, "id">;
 type ModalName = "event" | "category" | "group" | null;
+type AvailabilityQuery = {
+  dateKeys: string[];
+  durationHours: number;
+  groupId: string | null;
+  groupName: string | null;
+  isGroupQuery: boolean;
+  periodLabel: string;
+};
 
 const initialGroups: GroupInfo[] = [
   {
@@ -136,6 +155,35 @@ function weekdayLabel(date: Date) {
   return weekdays[(date.getDay() + 6) % 7];
 }
 
+function formatTime(hour: number) {
+  const totalMinutes = Math.round(hour * 60);
+  return `${String(Math.floor(totalMinutes / 60)).padStart(2, "0")}:${String(totalMinutes % 60).padStart(2, "0")}`;
+}
+
+function getSuggestedEventTimes(date: string, today: string, now = new Date()) {
+  let startMinutes = 9 * 60;
+  if (date === today) {
+    const currentMinutes = now.getHours() * 60 + now.getMinutes();
+    startMinutes = Math.max(startMinutes, Math.ceil(currentMinutes / 15) * 15);
+  }
+  startMinutes = Math.min(startMinutes, 23 * 60);
+  const endMinutes = Math.min(startMinutes + 60, 23 * 60 + 59);
+  return {
+    start: `${String(Math.floor(startMinutes / 60)).padStart(2, "0")}:${String(startMinutes % 60).padStart(2, "0")}`,
+    end: `${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`,
+  };
+}
+
+function timeToHours(value: string) {
+  const [hours, minutes] = value.split(":").map(Number);
+  return hours + minutes / 60;
+}
+
+function timeToMinutes(value: string) {
+  const [hours, minutes] = value.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
 function createInitialItems(anchor: Date): ScheduleItem[] {
   const weekDates = getCalendarDates(anchor, "week");
   return initialItems.map(({ weekday, ...item }) => ({
@@ -176,6 +224,7 @@ export default function Home() {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<string[]>([]);
   const [proposal, setProposal] = useState<Proposal[] | null>(null);
+  const [lastAvailabilityQuery, setLastAvailabilityQuery] = useState<AvailabilityQuery | null>(null);
   const [toast, setToast] = useState("");
   const [eventTitle, setEventTitle] = useState("");
   const [eventCategory, setEventCategory] = useState("學習");
@@ -186,6 +235,7 @@ export default function Home() {
   const [categoryColor, setCategoryColor] = useState(palette[3]);
   const [groupName, setGroupName] = useState("");
   const [commonAvailabilityOpen, setCommonAvailabilityOpen] = useState(false);
+  const confirmedProposalSignatures = useRef(new Set<string>());
 
   const todayKey = useSyncExternalStore(subscribeToClock, getTodayKey, () => "2026-11-16");
 
@@ -207,14 +257,32 @@ export default function Home() {
   );
   const activeGroup = groups.find((group) => group.id === activeGroupId);
   const activeGroupName = activeGroup?.name ?? "小組模式";
-  const groupBusyRangesByDay = useMemo(() => weekDates.map((date) =>
-    (activeGroup?.members ?? []).map((member) => calendarItems
-      .filter((item) => item.groupId === activeGroup?.id
-        && item.date === getDateKey(date)
-        && (item.group || (item.masked && item.ownerId === member.id)))
+  function getGroupBusyRanges(date: string, group = activeGroup): TimeRange[][] {
+    return (group?.members ?? []).map((member) => calendarItems
+      .filter((item) => item.date === date && (
+        (item.group && item.groupId === group?.id)
+        || (item.masked && item.groupId === group?.id && item.ownerId === member.id)
+        || (member.id === "self" && !item.group && !item.masked)
+      ))
       .map(({ start, end }) => ({ start, end })),
-    ),
-  ), [activeGroup, calendarItems, weekDates]);
+    );
+  }
+  function hasProposalConflict(suggestion: Proposal) {
+    if (isPastSchedule(suggestion.date, suggestion.start)) return true;
+    const existingRanges = suggestion.group
+      ? getGroupBusyRanges(
+        suggestion.date,
+        groups.find((group) => group.id === suggestion.groupId),
+      )
+      : [calendarItems
+        .filter((item) => item.date === suggestion.date && !item.group && !item.masked)
+        .map(({ start, end }) => ({ start, end }))];
+    return existingRanges.some((ranges) => hasTimeConflict(
+      { start: suggestion.start, end: suggestion.end },
+      ranges,
+    ));
+  }
+  const groupBusyRangesByDay = weekDates.map((date) => getGroupBusyRanges(getDateKey(date)));
   const visibleItems = calendarItems.filter((item) => {
     if (mode === "group") {
       return item.groupId === activeGroup?.id && (item.group || item.masked);
@@ -236,7 +304,12 @@ export default function Home() {
   }
 
   function openEventModal() {
-    setEventDay(getDateKey(anchorDate));
+    const anchorKey = getDateKey(anchorDate);
+    const selectedDate = anchorKey < todayKey ? todayKey : anchorKey;
+    const suggestedTimes = getSuggestedEventTimes(selectedDate, todayKey);
+    setEventDay(selectedDate);
+    setEventStart(suggestedTimes.start);
+    setEventEnd(suggestedTimes.end);
     setModal("event");
   }
 
@@ -256,6 +329,10 @@ export default function Home() {
       return;
     }
     const selectedDate = eventDay || getDateKey(anchorDate);
+    if (isPastSchedule(selectedDate, start)) {
+      showToast("不能安排已經過去的日期或時間");
+      return;
+    }
     const conflictingItems = calendarItems
       .filter((item) => item.date === selectedDate
         && (mode === "group"
@@ -277,6 +354,7 @@ export default function Home() {
       group: mode === "group",
       groupId: mode === "group" ? activeGroup?.id : undefined,
     }]);
+    setCalendarAnchorKey(selectedDate);
     setEventTitle("");
     setModal(null);
     showToast(mode === "group"
@@ -328,39 +406,178 @@ export default function Home() {
     event.preventDefault();
     const text = draft.trim();
     if (!text) return;
-    setMessages((current) => [...current, text]);
     setDraft("");
-    if (/你好|嗨|早安|晚安/.test(text) || text.length < 9) {
-      setMessages((current) => [...current, "請告訴我想安排的任務、日期與大約時長，我才能幫你整理成排程提案。"]);
-      setProposal(null);
+    setProposal(null);
+
+    if (/今天.*(?:幾月幾號|幾月幾日|日期|星期幾)|現在.*日期/.test(text)) {
+      setMessages((current) => [...current, text, getCurrentDateReply()]);
       return;
     }
-    const proposals: Proposal[] = mode === "group"
-      ? [{ title: "小組專題討論", category: "小組行程", date: getDateKey(weekDates[3]), start: 19, end: 21, group: true, groupId: activeGroup?.id }]
-      : [
-        { title: "複習微積分", category: "學習", date: getDateKey(weekDates[2]), start: 15, end: 17 },
-        { title: "放鬆打電動", category: "娛樂", date: getDateKey(weekDates[2]), start: 20, end: 21 },
-      ];
-    setProposal(proposals);
-    setMessages((current) => [...current, "我整理了一份排程提案，確認前不會新增到行事曆。"]);
+
+    const isAvailabilityFollowUpMessage = Boolean(lastAvailabilityQuery)
+      && isAvailabilityFollowUp(text);
+    if (isAvailabilityQuestion(text) || isAvailabilityFollowUpMessage) {
+      const needsGroupAvailability = isAvailabilityFollowUpMessage
+        ? lastAvailabilityQuery!.isGroupQuery
+        : mode === "group" || /小組|大家|成員|共同/.test(text);
+      const queryGroup = isAvailabilityFollowUpMessage
+        ? groups.find((group) => group.id === lastAvailabilityQuery!.groupId)
+        : activeGroup;
+      if (needsGroupAvailability && !queryGroup) {
+        setMessages((current) => [...current, text, "請先選擇或建立小組，我才能查詢大家的共同空檔。"]);
+        return;
+      }
+
+      const durationHours = isAvailabilityFollowUpMessage
+        ? lastAvailabilityQuery!.durationHours
+        : parseAvailabilityDuration(text);
+      if (durationHours === null) {
+        setMessages((current) => [...current, text, "查詢時長必須大於 0 小時且不可超過一天，請調整後再試。"]);
+        return;
+      }
+
+      const nextWeekRequested = /下週|下周/.test(text);
+      const targetWeek = nextWeekRequested
+        ? getCalendarDates(shiftCalendarDate(new Date(), "week", 1), "week")
+        : isAvailabilityFollowUpMessage
+          ? lastAvailabilityQuery!.dateKeys.map(parseDateKey)
+          : weekDates;
+      const dateKeys = isAvailabilityFollowUpMessage
+        ? lastAvailabilityQuery!.dateKeys
+        : targetWeek.map(getDateKey);
+      const periodLabel = isAvailabilityFollowUpMessage
+        ? lastAvailabilityQuery!.periodLabel
+        : nextWeekRequested ? "下週" : "本週";
+      const query: AvailabilityQuery = {
+        dateKeys,
+        durationHours,
+        groupId: needsGroupAvailability ? queryGroup?.id ?? null : null,
+        groupName: needsGroupAvailability ? queryGroup?.name ?? null : null,
+        isGroupQuery: needsGroupAvailability,
+        periodLabel,
+      };
+      setLastAvailabilityQuery(query);
+
+      const busyRangesByDate: Record<string, TimeRange[][]> = Object.fromEntries(
+        dateKeys.map((dateKey) => {
+          const memberRanges = needsGroupAvailability
+            ? getGroupBusyRanges(dateKey, queryGroup)
+            : [calendarItems
+              .filter((item) => item.date === dateKey && !item.group && !item.masked)
+              .map(({ start, end }) => ({ start, end }))];
+          return [dateKey, memberRanges];
+        }),
+      );
+      const slots = findAvailableScheduleSlots(
+        dateKeys,
+        busyRangesByDate,
+        durationHours,
+      );
+      const reply = slots.length === 0
+        ? `${periodLabel}找不到至少 ${durationHours} 小時的${needsGroupAvailability ? "小組共同" : ""}空檔。`
+        : `${needsGroupAvailability ? `「${query.groupName}」全員` : "你"}${periodLabel}至少 ${durationHours} 小時的空檔：${
+          slots.slice(0, 8).map((slot) => (
+            `${weekdayLabel(parseDateKey(slot.date))} ${dateLabel(parseDateKey(slot.date))} ${formatTime(slot.start)}–${formatTime(slot.end)}`
+          )).join("、")
+        }${slots.length > 8 ? `，另有 ${slots.length - 8} 個時段` : ""}。`;
+      setMessages((current) => [...current, text, reply]);
+      return;
+    }
+
+    const parsed = parseSchedulingRequest(text, weekDates);
+    const useDefaultGroupMeeting = mode === "group"
+      && !parsed.success
+      && parsed.reason === "insufficient-details"
+      && isGroupScheduleShortcut(text);
+    let tasks: SchedulingTask[];
+    if (parsed.success) {
+      tasks = parsed.tasks;
+    } else if (useDefaultGroupMeeting) {
+      tasks = [{ title: "小組會議", category: "小組行程", durationHours: 1 }];
+    } else {
+      const reply = parsed.reason === "invalid-duration"
+        ? "任務時長需大於 0 小時且不可超過一天，請調整後再試。"
+        : "請補充要安排的任務與時長，例如「這週三下午排 2 小時複習微積分」。";
+      setMessages((current) => [...current, text, reply]);
+      return;
+    }
+
+    const schedulingGroup = useDefaultGroupMeeting && lastAvailabilityQuery?.isGroupQuery
+      ? groups.find((group) => group.id === lastAvailabilityQuery.groupId)
+      : activeGroup;
+    if (mode === "group" && !schedulingGroup) {
+      setMessages((current) => [...current, text, "請先選擇或建立小組，我才能協調成員的共同空檔。"]);
+      return;
+    }
+
+    const scheduleDateKeys = useDefaultGroupMeeting && lastAvailabilityQuery?.isGroupQuery
+      ? lastAvailabilityQuery.dateKeys
+      : weekDates.map(getDateKey);
+    const busyRangesByDate: Record<string, TimeRange[][]> = Object.fromEntries(
+      scheduleDateKeys.map((dateKey) => {
+        const memberRanges = mode === "group"
+          ? getGroupBusyRanges(dateKey, schedulingGroup)
+          : [calendarItems
+            .filter((item) => item.date === dateKey && !item.group && !item.masked)
+            .map(({ start, end }) => ({ start, end }))];
+        return [dateKey, memberRanges];
+      }),
+    );
+    const suggestions = createScheduleProposals(
+      tasks,
+      scheduleDateKeys,
+      busyRangesByDate,
+    );
+
+    if (!suggestions) {
+      setMessages((current) => [
+        ...current,
+        text,
+        "這段期間找不到足夠的連續空檔，沒有建立提案；你可以調整時長或日期再試。",
+      ]);
+      return;
+    }
+
+    const proposalItems: Proposal[] = suggestions.map((item) => ({
+      ...item,
+      category: mode === "group" ? "小組行程" : item.category,
+      group: mode === "group",
+      groupId: mode === "group" ? schedulingGroup?.id : undefined,
+    }));
+    setMessages((current) => [
+      ...current,
+      text,
+      useDefaultGroupMeeting
+        ? "我先以 1 小時的小組會議，依照全員空檔整理提案；確認前不會新增到行事曆。"
+        : "我依照你的任務、時長與可用空檔整理了提案；確認前不會新增到行事曆。",
+    ]);
+    setProposal(proposalItems);
   }
 
   function confirmProposal() {
-    if (!proposal) return;
-    const hasConflict = proposal.some((suggestion) => hasTimeConflict(
-      { start: suggestion.start, end: suggestion.end },
-      calendarItems.filter((item) => item.date === suggestion.date
-        && (suggestion.group
-          ? item.group && item.groupId === suggestion.groupId
-          : !item.group && !item.masked))
-        .map(({ start, end }) => ({ start, end })),
-    ));
+    if (!proposal || proposal.length === 0) return;
+    const signature = JSON.stringify(proposal.map((item) => ({
+      title: item.title,
+      category: item.category,
+      date: item.date,
+      start: item.start,
+      end: item.end,
+      groupId: item.groupId,
+    })));
+    if (confirmedProposalSignatures.current.has(signature)) {
+      setProposal(null);
+      return;
+    }
+
+    const hasConflict = proposal.some(hasProposalConflict);
     if (hasConflict) {
       showToast("提案時段已有新行程，請重新調整");
       setProposal(null);
       return;
     }
-    setUserItems((current) => [...current, ...proposal.map((item) => ({ ...item, id: `proposal-${Date.now()}-${item.date}-${item.start}` }))]);
+    confirmedProposalSignatures.current.add(signature);
+    setUserItems((current) => [...current, ...proposal.map((item) => ({ ...item, id: `proposal-${crypto.randomUUID()}` }))]);
+    setCalendarAnchorKey(proposal[0].date);
     setProposal(null);
     showToast("排程提案已確認並加入行事曆");
   }
@@ -491,7 +708,7 @@ export default function Home() {
                 onClick={() => setCalendarAnchorKey(getDateKey(shiftCalendarDate(anchorDate, calendarView, -1)))}
                 type="button"
               >
-                <svg className="flip-icon"><Icon name="chevron" size={17} /></svg>
+                <span className="flip-icon"><Icon name="chevron" size={17} /></span>
               </button>
               <span aria-live="polite" className="week-range">
                 {calendarView === "week"
@@ -646,11 +863,11 @@ export default function Home() {
             {proposal && (
               <div className="proposal-card">
                 <div className="proposal-heading"><span><Icon name="sparkles" size={16} />排程提案</span><button onClick={() => setProposal(null)} aria-label="取消提案"><Icon name="close" size={15} /></button></div>
-                <p className="proposal-note">確認前不會新增行程</p>
+                <p className="proposal-note">確認前不會新增行程；送出前會再次檢查時間衝突</p>
                 {proposal.map((item, index) => (
                   <div className="proposal-row" key={`${item.title}-${index}`}>
                     <span className="proposal-color" style={{ backgroundColor: itemColor({ ...item, id: "proposal" }, categories).color }} />
-                    <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}・{String(item.start).padStart(2, "0")}:00 – {String(item.end).padStart(2, "0")}:00</small></div>
+                    <div><strong>{item.title}</strong><small>{dateLabel(parseDateKey(item.date))}・{formatTime(item.start)} – {formatTime(item.end)}・{hasProposalConflict(item) ? "時段已有衝突" : "目前無時間衝突"}</small></div>
                     <span className="proposal-category">{item.category}</span>
                   </div>
                 ))}
@@ -690,8 +907,25 @@ export default function Home() {
               <form className="modal-form" onSubmit={saveEvent}>
                 <label>行程標題<input autoFocus value={eventTitle} onChange={(event) => setEventTitle(event.target.value)} placeholder="例如：準備設計提案" /></label>
                 {mode === "personal" && <label>類別<select value={eventCategory} onChange={(event) => setEventCategory(event.target.value)}>{categories.map((category) => <option key={category.id} value={category.name}>{category.name}</option>)}<option value="運動">運動</option></select></label>}
-                <label>日期<select value={eventDay} onChange={(event) => setEventDay(event.target.value)}>{dates.map((date) => <option value={getDateKey(date)} key={getDateKey(date)}>{weekdayLabel(date)}・{dateLabel(date)}</option>)}</select></label>
-                <div className="form-time-row"><label>開始時間<input type="time" value={eventStart} onChange={(event) => setEventStart(event.target.value)} /></label><label>結束時間<input type="time" value={eventEnd} onChange={(event) => setEventEnd(event.target.value)} /></label></div>
+                <label>日期<input aria-label="日期" type="date" min={todayKey} value={eventDay} onChange={(event) => {
+                  const selectedDate = event.target.value;
+                  setEventDay(selectedDate);
+                  if (selectedDate === todayKey && isPastSchedule(selectedDate, timeToHours(eventStart))) {
+                    const suggestedTimes = getSuggestedEventTimes(selectedDate, todayKey);
+                    setEventStart(suggestedTimes.start);
+                    if (timeToMinutes(eventEnd) <= timeToMinutes(suggestedTimes.start)) {
+                      setEventEnd(suggestedTimes.end);
+                    }
+                  }
+                }} /></label>
+                <div className="form-time-row"><label>開始時間<input type="time" min={eventDay === todayKey ? formatTime(new Date().getHours() + new Date().getMinutes() / 60) : undefined} value={eventStart} onChange={(event) => {
+                  const start = event.target.value;
+                  setEventStart(start);
+                  if (timeToMinutes(eventEnd) <= timeToMinutes(start)) {
+                    const endMinutes = Math.min(timeToMinutes(start) + 60, 23 * 60 + 59);
+                    setEventEnd(`${String(Math.floor(endMinutes / 60)).padStart(2, "0")}:${String(endMinutes % 60).padStart(2, "0")}`);
+                  }
+                }} /></label><label>結束時間<input type="time" min={eventStart} value={eventEnd} onChange={(event) => setEventEnd(event.target.value)} /></label></div>
                 <div className="modal-actions"><button type="button" className="button secondary" onClick={() => setModal(null)}>取消</button><button type="submit" className="button primary">儲存行程</button></div>
               </form>
             )}
