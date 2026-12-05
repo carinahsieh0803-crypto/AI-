@@ -16,6 +16,7 @@ import { hasTimeConflict, isPastSchedule, isValidTimeRange, type TimeRange } fro
 import { MAX_GROUP_NAME_LENGTH, validateGroupName } from "@/lib/groups";
 import { LogoutButton } from "@/components/common/logout-button";
 import { CommonAvailabilityMatrix } from "@/components/features/groups/common-availability-matrix";
+import { DeleteGroupButton } from "@/components/features/groups/delete-group-button";
 import {
   getCalendarDates,
   getDateKey,
@@ -1217,6 +1218,7 @@ export default function Home() {
               <p>{mode === "group" ? "成員的個人行程只顯示色塊與「忙碌中」。" : `早安，${profileName}。準備好迎接充實的一週了嗎？`}</p>
             </div>
             <div className="heading-buttons">
+              {mode === "group" && activeGroup && <DeleteGroupButton key={activeGroup.id} groupId={activeGroup.id} groupName={activeGroup.name} />}
               {mode === "group" && activeGroup && <button className="button secondary" onClick={copyInvite}><Icon name="copy" size={16} />複製邀請連結</button>}
               {(mode === "personal" || activeGroup) && <button className="button primary" onClick={openEventModal}><Icon name="plus" size={17} />新增行程</button>}
             </div>
